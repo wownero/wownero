@@ -58,6 +58,14 @@
 #define CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE             10
 #endif
 
+#define FCMP_RELATIVE_LOCK                              1
+#ifdef WOWNERO_FCMP_TESTNET
+// 3 days of blocks at the 300 second WOW target (upstream: 2160 blocks at 120 seconds)
+#define FCMP_RELATIVE_LOCK_DURATION 864
+#else
+#define FCMP_RELATIVE_LOCK_DURATION                     2160
+#endif
+
 #define BLOCKCHAIN_TIMESTAMP_CHECK_WINDOW               60
 
 // MONEY_SUPPLY - total number coins to be generated
@@ -274,6 +282,7 @@
 #else
 #define HF_VERSION_RANDOMX_V2                   17
 #endif
+#define HF_VERSION_RELATIVE_LOCK                18
 #define MAX_HF_VERSION                          18
 
 #define PER_KB_FEE_QUANTIZATION_DECIMALS        8
