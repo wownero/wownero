@@ -267,9 +267,18 @@ bool Blockchain::scan_outputkeys_for_indexes(const uint8_t hf_version, size_t tx
 
         if (hf_version >= HF_VERSION_FCMP_PLUS_PLUS)
         {
-          // The legacy spend guard uses the final ring member height to exclude
-          // Carrot outputs. It must be the greatest height from FCMP activation.
-          // Preserve historical offset behavior before activation.
+          // Ensure every subsequent ring member has height >= prev after the
+          // fork, so that when we use the last output to set
+          // pmax_related_block_height below, it correctly uses the highest
+          // output height. Technically this is redundant since absolute offsets
+          // should be strictly increasing from check_tx_inputs_ring_members_overflow.
+          // It's defense in depth to avoid inflation.
+          // We can't enforce this before the fork without causing a net split
+          // since offsets may overflow before the fork. It's critical that we
+          // do this at the fork to prevent inflation as documented in the
+          // hf_version >= HF_VERSION_ENFORCE_MIN_AGE check. We MUST prevent
+          // Carrot outputs from being used in ring signatures, they can only be
+          // used in FCMP++ txs. Also identified by xmrack.
           CHECK_AND_ASSERT_MES(output_index.height >= last_height, false, "Unexpected decreasing ring member height");
           last_height = output_index.height;
         }
