@@ -927,6 +927,28 @@ bool batch_ver_fcmp_pp_consensus
     return true;
 }
 
+bool ver_fcmp_pp_tx_reference_block_not_too_high(const crypto::hash &tx_hash,
+    const uint64_t reference_block,
+    const uint64_t unlock_time,
+    const uint64_t cur_blockchain_height)
+{
+    // Make sure the reference block exists in the chain.
+    CHECK_AND_NO_ASSERT_MES_L1(cur_blockchain_height > reference_block, false,
+        "tx " << tx_hash << " included reference block that was too high");
+
+    // Relative locks are enforced by requiring the transaction to use an old reference_block value.
+    // This proves that the transaction is not spending any outputs younger than
+    // FCMP_RELATIVE_LOCK_DURATION + CRYPTONOTE_DEFAULT_TX_SPENDABLE_AGE blocks.
+    const uint64_t lock_duration = unlock_time == FCMP_RELATIVE_LOCK ? FCMP_RELATIVE_LOCK_DURATION : 0;
+
+    // If it has a lock duration, then the chain must be at least that far ahead of the
+    // provided reference block. Otherwise the reference block is too high.
+    CHECK_AND_NO_ASSERT_MES_L1(cur_blockchain_height - reference_block > lock_duration, false,
+        "tx " << tx_hash << " included reference block higher than lock duration");
+
+    return true;
+}
+
 bool ver_non_input_consensus(const transaction& tx, tx_verification_context& tvc,
     std::uint8_t hf_version)
 {

@@ -225,13 +225,27 @@ namespace cryptonote
       return false;
     }
 
-    if (version < HF_VERSION_REJECT_UNLOCK_TIME && !kept_by_block && tx.unlock_time > 0)
+    if (version < HF_VERSION_RELATIVE_LOCK && !kept_by_block && tx.unlock_time > 0)
     {
+      static_assert(HF_VERSION_RELATIVE_LOCK >= HF_VERSION_REJECT_UNLOCK_TIME, "HF_VERSION_REJECT_UNLOCK_TIME is unexpectedly high");
       LOG_PRINT_L1("transaction unlock time is not zero: " << tx.unlock_time);
       tvc.m_verifivation_failed = true;
       tvc.m_nonzero_unlock_time = true;
       tvc.m_no_drop_offense = true;
       return false;
+    }
+
+    // FCMP++ transaction can't reference a tree root that is too high
+    if (!kept_by_block && !tx.pruned && rct::is_rct_fcmp(tx.rct_signatures.type))
+    {
+      if (!ver_fcmp_pp_tx_reference_block_not_too_high(id, tx.rct_signatures.p.reference_block, tx.unlock_time, m_blockchain.get_current_blockchain_height()))
+      {
+        LOG_PRINT_L1("Transaction with id= "<< id << " included reference block that was too high");
+        tvc.m_verifivation_failed = true;
+        // We might not be synced yet and an honest synced peer may have sent us the tx, so we make this a no-drop-offense
+        tvc.m_no_drop_offense = true;
+        return false;
+      }
     }
 
     if (!check_inputs_types_supported(tx))

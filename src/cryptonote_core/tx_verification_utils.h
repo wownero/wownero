@@ -266,6 +266,20 @@ bool batch_ver_fcmp_pp_consensus
 bool ver_non_input_consensus(const transaction& tx, tx_verification_context& tvc,
     std::uint8_t hf_version);
 
+/**
+ * @brief Verify the reference block included on an FCMP++ tx is not too high.
+ *
+ * @param tx_hash the FCMP++ transaction hash
+ * @param reference_block the block containing the tree root the FCMP++ tx is proving for
+ * @param unlock_time the tx's provided unlock time
+ * @param cur_blockchain_height the chain's current height
+ * @return true if it's not too high, false if too high
+ */
+bool ver_fcmp_pp_tx_reference_block_not_too_high(const crypto::hash &tx_hash,
+    const uint64_t reference_block,
+    const uint64_t unlock_time,
+    const uint64_t cur_blockchain_height);
+
 bool ver_non_input_consensus(pool_supplement& ps,
     const std::unordered_map<uint64_t, rct::key>& transparent_amount_commitments,
     tx_verification_context& tvc,
