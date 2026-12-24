@@ -2328,7 +2328,8 @@ namespace tools
             er.message = "The wallet is non-deterministic. Cannot display seed.";
             return false;
           }
-          if (!m_wallet->get_seed(seed))
+          // A wallet made from a 14-word seed reports those words; its 25-word form loses the hash preimage.
+          if (!(m_wallet->has_seed14() ? m_wallet->get_seed14(seed) : m_wallet->get_seed(seed)))
           {
             er.code = WALLET_RPC_ERROR_CODE_UNKNOWN_ERROR;
             er.message = "Failed to get seed.";
