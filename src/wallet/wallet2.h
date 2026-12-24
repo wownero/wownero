@@ -936,7 +936,24 @@ private:
      */
     crypto::secret_key generate(const std::string& wallet, const epee::wipeable_string& password,
       const crypto::secret_key& recovery_param = crypto::secret_key(), bool recover = false,
-      bool two_random = false, bool create_address_file = false);
+      bool two_random = false, bool create_address_file = false,
+      const epee::wipeable_string *seed14 = nullptr);
+
+    /*!
+     * \brief Generates a wallet from a 14-word wownero-seed phrase and keeps the phrase.
+     *        The spend key is the phrase's PBKDF2 output, as in Wowlet.
+     * \param  phrase   14 words; one illegible word written as "xxxx" is corrected
+     * \param  restore  When true, scanning starts at the phrase's birthday, not the chain tip
+     * \return          The secret spend key of the generated wallet
+     */
+    crypto::secret_key generate_from_seed14(const std::string& wallet, const epee::wipeable_string& password,
+      const epee::wipeable_string& phrase, bool restore, bool create_address_file = false);
+
+    //! A new 14-word phrase dated now
+    static bool seed14_new(epee::wipeable_string &phrase);
+    //! Checks a 14-word phrase and returns its key, birthday height and corrected spelling
+    static bool seed14_parse(const epee::wipeable_string &phrase, crypto::secret_key &key,
+      uint64_t &birthday_height, epee::wipeable_string &canonical, std::string &correction);
     /*!
      * \brief Creates a wallet from a public address and a spend/view secret key pair.
      * \param  wallet_                 Name of wallet file
@@ -1099,6 +1116,9 @@ private:
      */
     bool is_deterministic() const;
     bool get_seed(epee::wipeable_string& electrum_words, const epee::wipeable_string &passphrase = epee::wipeable_string()) const;
+    bool has_seed14() const { return m_account.has_seed14(); }
+    //! The 14-word phrase, if the wallet was made from one. Needs decrypted keys.
+    bool get_seed14(epee::wipeable_string& phrase) const;
 
     /*!
     * \brief Checks if light wallet. A light wallet sends view key to a server where the blockchain is scanned.

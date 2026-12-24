@@ -30,6 +30,8 @@
 
 #pragma once
 
+#include <array>
+
 #include "cryptonote_basic.h"
 #include "crypto/crypto.h"
 #include "serialization/keyvalue_serialization.h"
@@ -45,6 +47,10 @@ namespace cryptonote
     std::vector<crypto::secret_key> m_multisig_keys;
     hw::device *m_device = &hw::get_device("default");
     crypto::chacha_iv m_encryption_iv;
+    // 14-word wownero-seed phrase that produced m_spend_secret_key, NUL padded.
+    // It is encrypted along with the secret keys. Whether a wallet has one is not secret.
+    bool m_has_seed14 = false;
+    std::array<char, 160> m_seed14 = {};
 
     BEGIN_KV_SERIALIZE_MAP()
       KV_SERIALIZE(m_account_address)
@@ -53,6 +59,11 @@ namespace cryptonote
       KV_SERIALIZE_CONTAINER_POD_AS_BLOB(m_multisig_keys)
       const crypto::chacha_iv default_iv{{0, 0, 0, 0, 0, 0, 0, 0}};
       KV_SERIALIZE_VAL_POD_AS_BLOB_OPT(m_encryption_iv, default_iv)
+      KV_SERIALIZE_OPT(m_has_seed14, false)
+      if (this_ref.m_has_seed14)
+      {
+        KV_SERIALIZE_VAL_POD_AS_BLOB(m_seed14)
+      }
     END_KV_SERIALIZE_MAP()
 
     void encrypt(const crypto::chacha_key &key);
@@ -96,6 +107,12 @@ namespace cryptonote
 
     void forget_spend_key();
     void set_spend_key(const crypto::secret_key& spend_secret_key);
+
+    // The 14-word phrase is readable and settable only while the keys are decrypted.
+    void set_seed14(const epee::wipeable_string &phrase);
+    void forget_seed14();
+    bool has_seed14() const { return m_keys.m_has_seed14; }
+    bool get_seed14(epee::wipeable_string &phrase) const;
     const std::vector<crypto::secret_key> &get_multisig_keys() const { return m_keys.m_multisig_keys; }
 
     void encrypt_keys(const crypto::chacha_key &key) { m_keys.encrypt(key); }
