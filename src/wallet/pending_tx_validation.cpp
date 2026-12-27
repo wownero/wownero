@@ -247,7 +247,10 @@ static void validate_tx_outs(
 
         // - C
         const rct::key repro_C = rct::commit(dest.amount, amnt_data.mask);
-        CHECK_AND_ASSERT_THROW_MES(ptx.tx.rct_signatures.outPk.at(i).mask == repro_C,
+        const rct::key expected_C = rct::is_rct_bp_plus_legacy(ptx.tx.rct_signatures.type)
+            ? rct::scalarmultKey(repro_C, rct::INV_EIGHT)
+            : repro_C;
+        CHECK_AND_ASSERT_THROW_MES(ptx.tx.rct_signatures.outPk.at(i).mask == expected_C,
             "validate_tx_outs: failed reproducing amount commitment");
     }
 }
