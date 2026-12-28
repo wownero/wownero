@@ -625,6 +625,7 @@ static bool set_tx_rct_signatures(
   rv.message = rct::hash2rct(cryptonote::get_transaction_prefix_hash(unsigned_tx));
 
   // define outputs
+  const bool bp_plus_legacy = rct::is_rct_bp_plus_legacy(rv.type);
   std::vector<std::uint64_t> output_amounts(num_destinations);
   rct::keyV output_amount_masks(num_destinations);
   rv.ecdhInfo.resize(num_destinations);
@@ -640,6 +641,8 @@ static bool set_tx_rct_signatures(
       rv.ecdhInfo[i].amount,
       rct::H
     );
+    if (bp_plus_legacy)
+      rv.outPk[i].mask = rct::scalarmultKey(rv.outPk[i].mask, rct::INV_EIGHT);
     rct::ecdhEncode(rv.ecdhInfo[i], output_amount_secret_keys[i], true);
   }
 
@@ -706,7 +709,7 @@ static bool set_tx_rct_signatures(
       return false;
     rct::key balance_accumulator = rct::scalarmultH(rct::d2h(fee));
     for (const auto& e: rv.outPk)
-      rct::addKeys(balance_accumulator, balance_accumulator, e.mask);
+      rct::addKeys(balance_accumulator, balance_accumulator, bp_plus_legacy ? rct::scalarmult8(e.mask) : e.mask);
     for (const auto& pseudoOut: rv.p.pseudoOuts)
       rct::subKeys(balance_accumulator, balance_accumulator, pseudoOut);
     if (not (balance_accumulator == rct::identity()))
