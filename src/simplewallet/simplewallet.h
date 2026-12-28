@@ -429,6 +429,9 @@ namespace cryptonote
     bool m_restore_deterministic_wallet;  // recover flag
     bool m_restore_multisig_wallet;  // recover flag
     bool m_non_deterministic;  // old 2-random generation
+    bool m_legacy_seed;  // new wallets get a 25-word seed instead of a 14-word one
+    bool m_restore_seed14 = false;  // the restore phrase is a 14-word seed
+    epee::wipeable_string m_seed14_phrase;  // that phrase, spelled out in full
     bool m_restoring;           // are we restoring, by whatever method?
     uint64_t m_restore_height;  // optional
     bool m_do_not_relay;

@@ -28,6 +28,7 @@
 // 
 // Parts of this file are originally copyright (c) 2012-2013 The Cryptonote developers
 
+#include <cstring>
 #include <fstream>
 
 #include "include_base_utils.h"
@@ -87,7 +88,10 @@ DISABLE_VS_WARNINGS(4244 4345)
   void account_keys::xor_with_key_stream(const crypto::chacha_key &key)
   {
     // encrypt a large enough byte stream with chacha20
-    epee::wipeable_string key_stream = get_key_stream(key, m_encryption_iv, sizeof(crypto::secret_key) * (2 + m_multisig_keys.size()));
+    // The seed phrase comes last, so the key stream for the keys is unchanged.
+    const size_t seed14_bytes = m_has_seed14 ? m_seed14.size() : 0;
+    epee::wipeable_string key_stream = get_key_stream(key, m_encryption_iv,
+        sizeof(crypto::secret_key) * (2 + m_multisig_keys.size()) + seed14_bytes);
     const char *ptr = key_stream.data();
     for (size_t i = 0; i < sizeof(crypto::secret_key); ++i)
       m_spend_secret_key.data[i] ^= *ptr++;
@@ -98,6 +102,8 @@ DISABLE_VS_WARNINGS(4244 4345)
       for (size_t i = 0; i < sizeof(crypto::secret_key); ++i)
         k.data[i] ^= *ptr++;
     }
+    for (size_t i = 0; i < seed14_bytes; ++i)
+      m_seed14[i] ^= *ptr++;
   }
   //-----------------------------------------------------------------
   void account_keys::encrypt(const crypto::chacha_key &key)
@@ -150,6 +156,30 @@ DISABLE_VS_WARNINGS(4244 4345)
   {
     m_keys.m_spend_secret_key = crypto::secret_key();
     m_keys.m_multisig_keys.clear();
+    forget_seed14();
+  }
+  //-----------------------------------------------------------------
+  void account_base::forget_seed14()
+  {
+    m_keys.m_has_seed14 = false;
+    memwipe(m_keys.m_seed14.data(), m_keys.m_seed14.size());
+  }
+  //-----------------------------------------------------------------
+  void account_base::set_seed14(const epee::wipeable_string &phrase)
+  {
+    CHECK_AND_ASSERT_THROW_MES(phrase.size() < m_keys.m_seed14.size(), "14-word seed phrase is too long");
+    forget_seed14();
+    memcpy(m_keys.m_seed14.data(), phrase.data(), phrase.size());
+    m_keys.m_has_seed14 = true;
+  }
+  //-----------------------------------------------------------------
+  bool account_base::get_seed14(epee::wipeable_string &phrase) const
+  {
+    if (!m_keys.m_has_seed14)
+      return false;
+    const auto &stored = m_keys.m_seed14;
+    phrase = epee::wipeable_string(stored.data(), strnlen(stored.data(), stored.size()));
+    return true;
   }
   //-----------------------------------------------------------------
   void account_base::set_spend_key(const crypto::secret_key& spend_secret_key)
@@ -165,6 +195,7 @@ DISABLE_VS_WARNINGS(4244 4345)
   //-----------------------------------------------------------------
   crypto::secret_key account_base::generate(const crypto::secret_key& recovery_key, bool recover, bool two_random)
   {
+    forget_seed14();
     crypto::secret_key first = generate_keys(m_keys.m_account_address.m_spend_public_key, m_keys.m_spend_secret_key, recovery_key, recover);
 
     // rng for generating second set of keys is hash of first rng.  means only one set of electrum-style words needed for recovery
@@ -196,6 +227,7 @@ DISABLE_VS_WARNINGS(4244 4345)
   //-----------------------------------------------------------------
   void account_base::create_from_keys(const cryptonote::account_public_address& address, const crypto::secret_key& spendkey, const crypto::secret_key& viewkey)
   {
+    forget_seed14();
     m_keys.m_account_address = address;
     m_keys.m_spend_secret_key = spendkey;
     m_keys.m_view_secret_key = viewkey;
@@ -223,6 +255,7 @@ DISABLE_VS_WARNINGS(4244 4345)
 
   void account_base::create_from_device(hw::device &hwdev)
   {
+    forget_seed14();
     m_keys.set_device(hwdev);
     MCDEBUG("device", "device type: "<<typeid(hwdev).name());
     CHECK_AND_ASSERT_THROW_MES(hwdev.init(), "Device init failed");
@@ -257,6 +290,8 @@ DISABLE_VS_WARNINGS(4244 4345)
   //-----------------------------------------------------------------
   bool account_base::make_multisig(const crypto::secret_key &view_secret_key, const crypto::secret_key &spend_secret_key, const crypto::public_key &spend_public_key, const std::vector<crypto::secret_key> &multisig_keys)
   {
+    // A multisig share is not the key the phrase produced.
+    forget_seed14();
     m_keys.m_account_address.m_spend_public_key = spend_public_key;
     m_keys.m_view_secret_key = view_secret_key;
     m_keys.m_spend_secret_key = spend_secret_key;

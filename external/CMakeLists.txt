@@ -45,3 +45,18 @@ add_subdirectory(db_drivers)
 add_subdirectory(easylogging++)
 add_subdirectory(qrcodegen)
 add_subdirectory(randomwow EXCLUDE_FROM_ALL)
+
+# tevador's 14-word seed. Built from its sources: its own CMakeLists adds install rules,
+# and the Argon2 code it ships is unused.
+set(WOWNERO_SEED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/wownero-seed")
+add_library(wownero-seed STATIC
+  "${WOWNERO_SEED_DIR}/src/galois_field.cpp"
+  "${WOWNERO_SEED_DIR}/src/gf_elem.cpp"
+  "${WOWNERO_SEED_DIR}/src/gf_poly.cpp"
+  "${WOWNERO_SEED_DIR}/src/heights.cpp"
+  "${WOWNERO_SEED_DIR}/src/wownero_seed.cpp"
+  "${WOWNERO_SEED_DIR}/src/pbkdf2.c"
+  "${WOWNERO_SEED_DIR}/src/reed_solomon_code.cpp"
+  "${WOWNERO_SEED_DIR}/src/secure_random.cpp"
+  "${WOWNERO_SEED_DIR}/src/wordlist.cpp")
+target_include_directories(wownero-seed PUBLIC "${WOWNERO_SEED_DIR}/include")

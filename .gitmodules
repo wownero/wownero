@@ -13,3 +13,6 @@
 	url = https://github.com/wownero/RandomWOW
         branch = 1.2.1-wow
 
+[submodule "external/wownero-seed"]
+	path = external/wownero-seed
+	url = https://github.com/wownero/wownero-seed.git

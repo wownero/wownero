@@ -33,6 +33,7 @@
 #include <tuple>
 #include <queue>
 #include <boost/format.hpp>
+#include <wownero_seed/wownero_seed.hpp>
 #include <boost/optional/optional.hpp>
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -5778,7 +5779,8 @@ void wallet2::generate(const std::string& wallet_, const epee::wipeable_string& 
  * \return                         The secret key of the generated wallet
  */
 crypto::secret_key wallet2::generate(const std::string& wallet_, const epee::wipeable_string& password,
-  const crypto::secret_key& recovery_param, bool recover, bool two_random, bool create_address_file)
+  const crypto::secret_key& recovery_param, bool recover, bool two_random, bool create_address_file,
+  const epee::wipeable_string *seed14)
 {
   clear();
   prepare_file_names(wallet_);
@@ -5791,6 +5793,12 @@ crypto::secret_key wallet2::generate(const std::string& wallet_, const epee::wip
   }
 
   crypto::secret_key retval = m_account.generate(recovery_param, recover, two_random);
+  // Before setup_keys, which may encrypt the keys and the phrase in memory.
+  if (seed14)
+  {
+    THROW_WALLET_EXCEPTION_IF(two_random, error::wallet_internal_error, "A 14-word seed needs a deterministic wallet");
+    m_account.set_seed14(*seed14);
+  }
 
   init_type(hw::device::device_type::SOFTWARE);
   setup_keys(password);
@@ -5808,6 +5816,100 @@ crypto::secret_key wallet2::generate(const std::string& wallet_, const epee::wip
     store();
 
   return retval;
+}
+
+crypto::secret_key wallet2::generate_from_seed14(const std::string& wallet_, const epee::wipeable_string& password,
+  const epee::wipeable_string& phrase, bool restore, bool create_address_file)
+{
+  crypto::secret_key key;
+  uint64_t birthday_height = 0;
+  epee::wipeable_string canonical;
+  std::string correction;
+  THROW_WALLET_EXCEPTION_IF(!seed14_parse(phrase, key, birthday_height, canonical, correction),
+    error::wallet_internal_error, "Invalid 14-word seed");
+  if (m_refresh_from_block_height == 0)
+    m_refresh_from_block_height = restore ? birthday_height : estimate_blockchain_height();
+  return generate(wallet_, password, key, true, false, create_address_file, &canonical);
+}
+
+bool wallet2::seed14_new(epee::wipeable_string &phrase)
+{
+  try
+  {
+    const wownero_seed seed(std::time(nullptr), "wownero");
+    std::ostringstream words;
+    words << seed;
+    phrase = words.str();
+    return true;
+  }
+  catch (const std::exception &e)
+  {
+    MERROR("Failed to create a 14-word seed: " << e.what());
+    return false;
+  }
+}
+
+bool wallet2::seed14_parse(const epee::wipeable_string &phrase, crypto::secret_key &key,
+  uint64_t &birthday_height, epee::wipeable_string &canonical, std::string &correction)
+{
+  std::vector<epee::wipeable_string> words;
+  phrase.split(words);
+  if (words.size() != 14)
+    return false;
+  // The wordlist is lowercase ASCII; accept any case and spacing.
+  for (epee::wipeable_string &word : words)
+    for (size_t j = 0; j < word.size(); ++j)
+    {
+      char &c = word.data()[j];
+      if (c >= 'A' && c <= 'Z')
+        c = char(c - 'A' + 'a');
+    }
+  epee::wipeable_string joined;
+  for (size_t i = 0; i < words.size(); ++i)
+  {
+    if (i)
+      joined.push_back(' ');
+    joined += words[i];
+  }
+  try
+  {
+    // The library takes a std::string; wipe our copy however it returns.
+    std::string plain(joined.data(), joined.size());
+    auto wipe_plain = epee::misc_utils::create_scope_leave_handler([&plain]() { memwipe(&plain[0], plain.size()); });
+    const wownero_seed seed(plain, "wownero");
+    static_assert(sizeof(key) == wownero_seed::key_size, "unexpected 14-word seed key size");
+    memcpy(unwrap(unwrap(key)).data, seed.key().data(), sizeof(key));
+    birthday_height = seed.blockheight();
+    correction = seed.correction();
+    // Spell the phrase from the words given, never with operator<<: after a restore the library
+    // leaves the coin flag added to the second word, so its printout fails its own checksum.
+    const epee::wipeable_string erasure("xxxx");
+    canonical.clear();
+    for (size_t i = 0; i < words.size(); ++i)
+    {
+      if (i)
+        canonical.push_back(' ');
+      if (words[i] == erasure)
+      {
+        if (correction.empty())
+          return false;
+        canonical += correction;
+      }
+      else
+        canonical += words[i];
+    }
+    return true;
+  }
+  catch (const std::exception &e)
+  {
+    MDEBUG("Not a valid 14-word seed: " << e.what());
+    return false;
+  }
+}
+
+bool wallet2::get_seed14(epee::wipeable_string& phrase) const
+{
+  return m_account.get_seed14(phrase);
 }
 
  uint64_t wallet2::estimate_blockchain_height()

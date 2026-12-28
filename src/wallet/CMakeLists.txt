@@ -65,6 +65,7 @@ target_link_libraries(wallet
     ${Boost_THREAD_LIBRARY}
     ${Boost_REGEX_LIBRARY}
   PRIVATE
+    wownero-seed
     ${EXTRA_LIBRARIES})
 
 if(NOT IOS)

@@ -183,10 +183,11 @@ namespace
   const auto arg_generate_from_json = wallet_args::arg_generate_from_json();
   const command_line::arg_descriptor<std::string> arg_mnemonic_language = {"mnemonic-language", sw::tr("Language for mnemonic"), ""};
   const command_line::arg_descriptor<std::string> arg_electrum_seed = {"electrum-seed", sw::tr("Specify Electrum seed for wallet recovery/creation"), ""};
-  const command_line::arg_descriptor<bool> arg_restore_deterministic_wallet = {"restore-deterministic-wallet", sw::tr("Recover wallet using Electrum-style mnemonic seed"), false};
+  const command_line::arg_descriptor<bool> arg_restore_deterministic_wallet = {"restore-deterministic-wallet", sw::tr("Recover wallet using a 14-word or 25-word mnemonic seed"), false};
   const command_line::arg_descriptor<bool> arg_restore_from_seed = {"restore-from-seed", sw::tr("alias for --restore-deterministic-wallet"), false};
   const command_line::arg_descriptor<bool> arg_restore_multisig_wallet = {"restore-multisig-wallet", sw::tr("Recover multisig wallet using Electrum-style mnemonic seed"), false};
   const command_line::arg_descriptor<bool> arg_non_deterministic = {"non-deterministic", sw::tr("Generate non-deterministic view and spend keys"), false};
+  const command_line::arg_descriptor<bool> arg_legacy_seed = {"legacy-seed", sw::tr("Generate a legacy 25-word seed instead of a 14-word seed"), false};
   const command_line::arg_descriptor<uint64_t> arg_restore_height = {"restore-height", sw::tr("Restore from specific blockchain height"), 0};
   const command_line::arg_descriptor<std::string> arg_restore_date = {"restore-date", sw::tr("Restore from estimated blockchain height on specified date"), ""};
   const command_line::arg_descriptor<bool> arg_do_not_relay = {"do-not-relay", sw::tr("The newly created transaction will not be relayed to the wownero network"), false};
@@ -899,6 +900,11 @@ bool simple_wallet::print_seed(bool encrypted)
       return true;
     }
   }
+  else if (encrypted && m_wallet->has_seed14())
+  {
+    fail_msg_writer() << tr("14-word seeds have no offset passphrase. Use \"seed\" to see the 14 words.");
+    return true;
+  }
 
   SCOPED_WALLET_UNLOCK();
 
@@ -919,6 +925,8 @@ bool simple_wallet::print_seed(bool encrypted)
 
   if (multisig)
     success = m_wallet->get_multisig_seed(seed, seed_pass);
+  else if (m_wallet->has_seed14())
+    success = m_wallet->get_seed14(seed);
   else if (m_wallet->is_deterministic())
     success = m_wallet->get_seed(seed, seed_pass);
 
@@ -4188,9 +4196,12 @@ bool simple_wallet::ask_wallet_create_if_needed()
  */
 void simple_wallet::print_seed(const epee::wipeable_string &seed)
 {
+  std::vector<epee::wipeable_string> words;
+  seed.split(words);
+  const bool seed14 = !m_wallet->multisig() && words.size() == 14;
   success_msg_writer(true) << "\n" << boost::format(tr("NOTE: the following %s can be used to recover access to your wallet. "
     "Write them down and store them somewhere safe and secure. Please do not store them in "
-    "your email or on file storage services outside of your immediate control.\n")) % (m_wallet->multisig() ? tr("string") : tr("25 words"));
+    "your email or on file storage services outside of your immediate control.\n")) % (m_wallet->multisig() ? tr("string") : seed14 ? tr("14 words") : tr("25 words"));
   // don't log
   int space_index = 0;
   size_t len  = seed.size();
@@ -4198,7 +4209,7 @@ void simple_wallet::print_seed(const epee::wipeable_string &seed)
   {
     if (*ptr == ' ')
     {
-      if (space_index == 15 || space_index == 7)
+      if (seed14 ? space_index == 6 : (space_index == 15 || space_index == 7))
         putchar('\n');
       else
         putchar(*ptr);
@@ -4216,6 +4227,15 @@ static bool might_be_partial_seed(const epee::wipeable_string &words)
   std::vector<epee::wipeable_string> seed;
 
   words.split(seed);
+  if (seed.size() == 14)
+  {
+    crypto::secret_key key;
+    uint64_t height;
+    epee::wipeable_string canonical;
+    std::string correction;
+    if (tools::wallet2::seed14_parse(words, key, height, canonical, correction))
+      return false;
+  }
   return seed.size() < 24;
 }
 //----------------------------------------------------------------------------------------------------
@@ -4328,7 +4348,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
           m_electrum_seed = "";
           do
           {
-            const char *prompt = m_electrum_seed.empty() ? "Specify Electrum seed" : "Electrum seed continued";
+            const char *prompt = m_electrum_seed.empty() ? "Specify seed (14 or 25 words)" : "Seed continued";
             epee::wipeable_string electrum_seed = input_secure_line(prompt);
             if (std::cin.eof())
               return false;
@@ -4339,6 +4359,10 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
             }
             m_electrum_seed += electrum_seed;
             m_electrum_seed += ' ';
+            std::vector<epee::wipeable_string> entered;
+            m_electrum_seed.split(entered);
+            if (entered.size() == 14 && might_be_partial_seed(m_electrum_seed))
+              message_writer(console_color_yellow, true) << tr("These 14 words are not a valid 14-word seed. Check them, or continue if they begin a 25-word seed.");
           } while (might_be_partial_seed(m_electrum_seed));
         }
       }
@@ -4355,19 +4379,37 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
       }
       else
       {
-        if (!crypto::ElectrumWords::words_to_bytes(m_electrum_seed, m_recovery_key, old_language))
+        std::vector<epee::wipeable_string> restore_words;
+        m_electrum_seed.split(restore_words);
+        if (restore_words.size() == 14)
+        {
+          uint64_t birthday_height = 0;
+          std::string correction;
+          if (!tools::wallet2::seed14_parse(m_electrum_seed, m_recovery_key, birthday_height, m_seed14_phrase, correction))
+          {
+            fail_msg_writer() << tr("14-word seed failed verification");
+            return false;
+          }
+          if (!correction.empty())
+            message_writer(console_color_yellow, true) << tr("Corrected the illegible word to: ") << correction;
+          m_restore_seed14 = true;
+        }
+        else if (!crypto::ElectrumWords::words_to_bytes(m_electrum_seed, m_recovery_key, old_language))
         {
           fail_msg_writer() << tr("Electrum-style word list failed verification");
           return false;
         }
       }
 
-      auto pwd_container = password_prompter(tr("Enter seed offset passphrase, empty if none"), false);
-      if (std::cin.eof() || !pwd_container)
-        return false;
-      seed_pass = pwd_container->password();
-      if (!seed_pass.empty() && !m_restore_multisig_wallet)
-        m_recovery_key = cryptonote::decrypt_key(m_recovery_key, seed_pass);
+      if (!m_restore_seed14)
+      {
+        auto pwd_container = password_prompter(tr("Enter seed offset passphrase, empty if none"), false);
+        if (std::cin.eof() || !pwd_container)
+          return false;
+        seed_pass = pwd_container->password();
+        if (!seed_pass.empty() && !m_restore_multisig_wallet)
+          m_recovery_key = cryptonote::decrypt_key(m_recovery_key, seed_pass);
+      }
     }
     if (!m_generate_from_view_key.empty())
     {
@@ -4741,6 +4783,12 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
         }
       }
     }
+    if (m_restore_seed14 && !m_wallet->explicit_refresh_from_block_height())
+    {
+      m_restore_height = m_wallet->get_refresh_from_block_height();
+      m_wallet->explicit_refresh_from_block_height(true);
+      success_msg_writer() << tr("Restore height from the seed's birthday: ") << m_restore_height;
+    }
     if (!m_wallet->explicit_refresh_from_block_height() && m_restoring)
     {
       uint32_t version;
@@ -4899,6 +4947,7 @@ bool simple_wallet::handle_command_line(const boost::program_options::variables_
   m_restore_deterministic_wallet  = command_line::get_arg(vm, arg_restore_deterministic_wallet) || command_line::get_arg(vm, arg_restore_from_seed);
   m_restore_multisig_wallet       = command_line::get_arg(vm, arg_restore_multisig_wallet);
   m_non_deterministic             = command_line::get_arg(vm, arg_non_deterministic);
+  m_legacy_seed                   = command_line::get_arg(vm, arg_legacy_seed);
   m_restore_height                = command_line::get_arg(vm, arg_restore_height);
   m_restore_date                  = command_line::get_arg(vm, arg_restore_date);
   m_do_not_relay                  = command_line::get_arg(vm, arg_do_not_relay);
@@ -5041,10 +5090,13 @@ boost::optional<epee::wipeable_string> simple_wallet::new_wallet(const boost::pr
     m_wallet->set_subaddress_lookahead(lookahead->first, lookahead->second);
   }
 
-  bool was_deprecated_wallet = m_restore_deterministic_wallet && ((old_language == crypto::ElectrumWords::old_language_name) ||
+  const bool use_seed14 = !two_random && (recover ? m_restore_seed14 : !m_legacy_seed);
+
+  bool was_deprecated_wallet = !use_seed14 && m_restore_deterministic_wallet && ((old_language == crypto::ElectrumWords::old_language_name) ||
     crypto::ElectrumWords::get_is_old_style_seed(m_electrum_seed));
 
-  std::string mnemonic_language = old_language;
+  // 14-word seeds use the English BIP-39 list; the language only names the legacy 25-word form.
+  std::string mnemonic_language = use_seed14 ? std::string("English") : old_language;
 
   std::vector<std::string> language_list;
   crypto::ElectrumWords::get_language_list(language_list);
@@ -5076,9 +5128,22 @@ boost::optional<epee::wipeable_string> simple_wallet::new_wallet(const boost::pr
   bool create_address_file = command_line::get_arg(vm, arg_create_address_file);
 
   crypto::secret_key recovery_val;
+  epee::wipeable_string seed14_phrase;
   try
   {
-    recovery_val = m_wallet->generate(m_wallet_file, std::move(rc.second).password(), recovery_key, recover, two_random, create_address_file);
+    if (use_seed14)
+    {
+      if (recover)
+        seed14_phrase = m_seed14_phrase;
+      else if (!tools::wallet2::seed14_new(seed14_phrase))
+      {
+        fail_msg_writer() << tr("failed to create a 14-word seed");
+        return {};
+      }
+      recovery_val = m_wallet->generate_from_seed14(m_wallet_file, std::move(rc.second).password(), seed14_phrase, recover, create_address_file);
+    }
+    else
+      recovery_val = m_wallet->generate(m_wallet_file, std::move(rc.second).password(), recovery_key, recover, two_random, create_address_file);
     message_writer(console_color_white, true) << tr("Generated new wallet: ")
       << m_wallet->get_account().get_public_address_str(m_wallet->nettype());
     PAUSE_READLINE();
@@ -5109,7 +5174,11 @@ boost::optional<epee::wipeable_string> simple_wallet::new_wallet(const boost::pr
     "your wallet again (your wallet keys are NOT at risk in any case).\n")
   ;
 
-  if (!two_random)
+  if (use_seed14)
+  {
+    print_seed(seed14_phrase);
+  }
+  else if (!two_random)
   {
     print_seed(electrum_words);
   }
@@ -10846,6 +10915,7 @@ int main(int argc, char* argv[])
   command_line::add_arg(desc_params, arg_restore_from_seed );
   command_line::add_arg(desc_params, arg_restore_multisig_wallet );
   command_line::add_arg(desc_params, arg_non_deterministic );
+  command_line::add_arg(desc_params, arg_legacy_seed );
   command_line::add_arg(desc_params, arg_electrum_seed );
   command_line::add_arg(desc_params, arg_restore_height);
   command_line::add_arg(desc_params, arg_restore_date);
