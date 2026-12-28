@@ -139,13 +139,15 @@ namespace cryptonote
     catch (...) { /* ignore */ }
   }
   //-----------------------------------------------------------------------------------------------------
-  bool miner::set_block_template(const block& bl, const difficulty_type& di, uint64_t height, uint64_t block_reward)
+  bool miner::set_block_template(const block& bl, const difficulty_type& di, uint64_t height, uint64_t block_reward, const crypto::hash *seed_hash)
   {
     CRITICAL_REGION_LOCAL(m_template_lock);
     m_template = bl;
     m_diffic = di;
     m_height = height;
     m_block_reward = block_reward;
+    m_has_seed_hash = seed_hash != NULL;
+    m_seed_hash = seed_hash ? *seed_hash : crypto::null_hash;
     ++m_template_no;
     m_starter_nonce = crypto::rand<uint32_t>();
     return true;
@@ -179,7 +181,7 @@ namespace cryptonote
       LOG_ERROR("Failed to get_block_template(), stopping mining");
       return false;
     }
-    set_block_template(bl, di, height, expected_reward);
+    set_block_template(bl, di, height, expected_reward, bl.major_version >= RX_BLOCK_VERSION ? &seed_hash : NULL);
     return true;
   }
   //-----------------------------------------------------------------------------------------------------
@@ -567,6 +569,17 @@ namespace cryptonote
     difficulty_type local_diff = 0;
     uint32_t local_template_ver = 0;
     block b;
+    // Per-template state: the miner signing key and the RandomX seed change only
+    // with the template, so they are computed once per template, not per nonce.
+    crypto::secret_key eph_secret_key;
+    crypto::public_key output_public_key = crypto::null_pkey;
+    crypto::hash seed_hash = crypto::null_hash;
+    bool has_seed_hash = false;
+    // RandomX pipelining: while one nonce is prepared, the hash of the previous
+    // nonce is still running on this thread's VM.
+    bool rx_inflight = false;
+    uint32_t inflight_nonce = 0;
+    crypto::signature inflight_signature = AUTO_VAL_INIT(inflight_signature);
     ++m_threads_active;
     while(!m_stop)
     {
@@ -595,9 +608,24 @@ namespace cryptonote
         b = m_template;
         local_diff = m_diffic;
         height = m_height;
-        CRITICAL_REGION_END();
+        seed_hash = m_seed_hash;
+        has_seed_hash = m_has_seed_hash;
+        // Read under the lock so the number always matches the template copied
         local_template_ver = m_template_no;
         nonce = m_starter_nonce + th_local_index;
+        CRITICAL_REGION_END();
+        // A hash still in flight belongs to the old template
+        rx_inflight = false;
+
+        if (b.major_version >= HF_VERSION_BLOCK_HEADER_MINER_SIG)
+        {
+          // tx key derivation: the coinbase output's one-time key signs every nonce
+          crypto::key_derivation derivation;
+          crypto::public_key tx_pub_key = get_tx_pub_key_from_extra(b.miner_tx);
+          crypto::generate_key_derivation(tx_pub_key, m_viewkey, derivation);
+          crypto::derive_secret_key(derivation, 0, m_spendkey, eph_secret_key);
+          get_output_public_key(b.miner_tx.vout[0], output_public_key);
+        }
       }
 
       if(!local_template_ver)//no any set_block_template call
@@ -612,26 +640,19 @@ namespace cryptonote
       // Miner Block Header Signing
       if (b.major_version >= HF_VERSION_BLOCK_HEADER_MINER_SIG)
       {
-        // tx key derivation
-        crypto::key_derivation derivation;
-        cryptonote::keypair in_ephemeral;
-        crypto::secret_key eph_secret_key;
-        crypto::public_key tx_pub_key = get_tx_pub_key_from_extra(b.miner_tx);
-        crypto::generate_key_derivation(tx_pub_key, m_viewkey, derivation);
-        crypto::derive_secret_key(derivation, 0, m_spendkey, in_ephemeral.sec);
-        eph_secret_key = in_ephemeral.sec;
-        // keccak hash and sign block header data
-        crypto::signature signature;
-        crypto::hash sig_data = get_sig_data(b);
-        crypto::public_key output_public_key;
-        get_output_public_key(b.miner_tx.vout[0], output_public_key);
-        crypto::generate_signature(sig_data, output_public_key, eph_secret_key, signature);
-        // amend signature to block header before PoW hashing
-        b.signature = signature;
+        // The vote is part of the signed header data, so set it before signing
         b.vote = m_int_vote;
+        // keccak hash and sign block header data
+        crypto::hash sig_data = get_sig_data(b);
+        // amend signature to block header before PoW hashing
+        crypto::generate_signature(sig_data, output_public_key, eph_secret_key, b.signature);
       }
 
       crypto::hash h;
+      // Which block h belongs to: this nonce, or with pipelining the previous one
+      bool has_hash = false;
+      uint32_t h_nonce = nonce;
+      crypto::signature h_signature = b.signature;
 
       if ((b.major_version >= RX_BLOCK_VERSION) && !rx_set)
       {
@@ -646,10 +667,47 @@ namespace cryptonote
         cn_allocated = true;
       }
 
-      m_gbh(b, height, NULL, tools::get_max_concurrency(), h);
-
-      if(check_hash(h, local_diff))
+      if ((b.major_version >= RX_BLOCK_VERSION) && has_seed_hash)
       {
+        const blobdata bd = get_block_hashing_blob(b);
+        if (rx_inflight && crypto::rx_slow_hash_next(seed_hash.data, bd.data(), bd.size(), h.data))
+        {
+          // h is the previous nonce's hash, and this nonce is in flight now
+          has_hash = true;
+          h_nonce = inflight_nonce;
+          h_signature = inflight_signature;
+        }
+        else if (crypto::rx_slow_hash_first(seed_hash.data, bd.data(), bd.size()))
+        {
+          // Pipeline (re)started: the first result comes with the next nonce
+          rx_inflight = true;
+        }
+        else
+        {
+          // No full dataset for this seed yet (or it is being rebuilt)
+          rx_inflight = false;
+          m_gbh(b, height, NULL, tools::get_max_concurrency(), h);
+          has_hash = true;
+        }
+        if (rx_inflight)
+        {
+          inflight_nonce = nonce;
+          inflight_signature = b.signature;
+        }
+      }
+      else
+      {
+        m_gbh(b, height, NULL, tools::get_max_concurrency(), h);
+        has_hash = true;
+      }
+
+      if(has_hash && check_hash(h, local_diff))
+      {
+        // The block whose hash won: with pipelining it can be the previous nonce
+        block bl = b;
+        bl.nonce = h_nonce;
+        bl.signature = h_signature;
+        bl.invalidate_hashes();
         //we lucky!
         ++m_config.current_extra_message_index;
         MGINFO_YELLOW(ENDL <<
@@ -679,9 +737,9 @@ namespace cryptonote
         "                      %/@@@@///////////////////@@@@/             \n"
         "                           //@@@@@@@@@@@@@@@@@//                 \n"
         << ENDL);
-        MGINFO_GREEN("Awesome, you won a block reward!\n" << get_block_hash(b) << " at height " << height);
+        MGINFO_GREEN("Awesome, you won a block reward!\n" << get_block_hash(bl) << " at height " << height);
         cryptonote::block_verification_context bvc;
-        if(!m_phandler->handle_block_found(b, bvc) || !bvc.m_added_to_main_chain)
+        if(!m_phandler->handle_block_found(bl, bvc) || !bvc.m_added_to_main_chain)
         {
           --m_config.current_extra_message_index;
         }else
@@ -690,10 +748,16 @@ namespace cryptonote
           if (!m_config_folder_path.empty())
             epee::serialization::store_t_to_json_file(m_config, m_config_folder_path + "/" + MINER_CONFIG_FILE_NAME);
         }
+        // Checking the block ran RandomX on this thread's VM, so the hash in flight is gone
+        rx_inflight = false;
       }
       nonce+=m_threads_total;
-      ++m_hashes;
-      ++m_total_hashes;
+      // Starting the pipeline alone does not complete a hash.
+      if (has_hash)
+      {
+        ++m_hashes;
+        ++m_total_hashes;
+      }
     }
     if (cn_allocated) slow_hash_free_state();
     MGINFO("Miner thread stopped ["<< th_local_index << "]");
