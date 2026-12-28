@@ -405,6 +405,45 @@ void rx_set_main_seedhash(const char *seedhash, size_t max_dataset_init_threads)
   CTHR_THREAD_CLOSE(t);
 }
 
+// Pipelined hashing for miner threads. randomx_calculate_hash_next finishes
+// the hash in flight while it runs the first Blake2b and the scratchpad fill
+// for the next input. Only the full-dataset fast path is pipelined.
+// A return of 0 means nothing is in flight any more
+// (the seed hash is not the main one, or the dataset is being rebuilt), and
+// the caller falls back to rx_slow_hash. Any other RandomX call on this
+// thread between first and next discards the hash in flight.
+int rx_slow_hash_first(const char *seedhash, const void *data, size_t length) {
+  const randomx_flags flags = enabled_flags() & ~disabled_flags();
+  int success = 0;
+
+  if (CTHR_RWLOCK_TRYLOCK_READ(main_dataset_lock)) {
+    if (main_dataset && is_main(seedhash)) {
+      rx_init_full_vm(flags, &main_vm_full);
+      if (main_vm_full) {
+        randomx_calculate_hash_first(main_vm_full, data, length);
+        success = 1;
+      }
+    }
+    CTHR_RWLOCK_UNLOCK_READ(main_dataset_lock);
+  }
+  return success;
+}
+
+int rx_slow_hash_next(const char *seedhash, const void *next_data, size_t next_length, char *result_hash) {
+  int success = 0;
+
+  // The dataset is only read here, so the hash started by rx_slow_hash_first is
+  // still valid as long as the same seed hash is main now.
+  if (main_vm_full && CTHR_RWLOCK_TRYLOCK_READ(main_dataset_lock)) {
+    if (main_dataset && is_main(seedhash)) {
+      randomx_calculate_hash_next(main_vm_full, next_data, next_length, result_hash);
+      success = 1;
+    }
+    CTHR_RWLOCK_UNLOCK_READ(main_dataset_lock);
+  }
+  return success;
+}
+
 void rx_slow_hash(const char *seedhash, const void *data, size_t length, char *result_hash) {
   const randomx_flags flags = enabled_flags() & ~disabled_flags();
   int success = 0;
